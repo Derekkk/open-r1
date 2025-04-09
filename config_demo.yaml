@@ -1,0 +1,62 @@
+# Model arguments
+model_name_or_path: /data3/huzhe/workspace/open-r1/data/Qwen2.5-1.5B-GRPO-MATH-lighteval/checkpoint-1500-hf
+model_revision: main
+torch_dtype: bfloat16
+attn_implementation: flash_attention_2
+
+# Data training arguments
+# DigitalLearningGmbH/MATH-lighteval
+# GAIR/LIMO
+dataset_name: DigitalLearningGmbH/MATH-lighteval
+dataset_config: default
+system_prompt: "You are a helpful AI Assistant, designed to provided well-reasoned and detailed responses. You FIRST think about the reasoning process as an internal monologue and then provide the user with the answer. The reasoning process MUST BE enclosed within <think> and </think> tags, and the final answer MUST BE enclosed within <answer> and </answer> tags."
+dataset_prompt_column: problem
+
+# GRPO trainer config
+bf16: true
+use_vllm: true
+do_eval: false
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-06
+log_completions: true
+log_level: info
+logging_first_step: true
+logging_steps: 1
+logging_strategy: steps
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr_rate: 0.1
+max_prompt_length: 512
+max_completion_length: 6400
+max_steps: -1
+num_generations: 4
+num_train_epochs: 1
+output_dir: data/Qwen2.5-1.5B-GRPO-DecisionMaking-MCQ-10ksample-run2
+overwrite_output_dir: true
+per_device_eval_batch_size: 2
+per_device_train_batch_size: 1
+push_to_hub: false
+report_to:
+- wandb
+reward_funcs:
+# - accuracy
+- format
+# - tag_count
+- think_answer_length_reward
+- mcq_reward
+reward_weights:
+# - 0.0
+- 0.5
+# - 0.0
+- 0.5
+- 1.0
+save_strategy: "steps"
+save_steps: 100
+save_total_limit: 2
+seed: 42
+temperature: 0.7
+warmup_ratio: 0.1
+beta: 0

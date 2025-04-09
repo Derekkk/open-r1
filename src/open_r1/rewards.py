@@ -38,8 +38,86 @@ else:
     AsyncSandbox = None
 
 
+def extract_choice(text):
+    # 1. Clean and normalize text
+    text = text.upper()  # Convert to uppercase
+    text = re.sub(r'\s+', ' ', text)  # Normalize spaces
+    text = text.replace('*', '')  
+    # 2. Choice should not have uppercase letters before or after
+    choices = re.findall(r'(?<![A-Z])([A-Z])(?=[\.\,\?\!\:\;]|$)', text)
+
+    if not choices:
+        return None
+
+    # 3. If only one choice, return it directly
+    if len(choices) == 1:
+        return choices[0]
+
+    # 4. If multiple choices, use heuristic rules
+    choice_scores = {choice: 0 for choice in choices}
+
+    # 4.1 Keywords around choices get points
+    keywords = [
+        '答案', '选择', '正确', '是', '对',
+        'answer', 'correct', 'choose', 'select', 'right',
+        '认为', '应该', '觉得', 'think', 'believe', 'should'
+    ]
+
+    # Get context for each choice (20 chars before and after)
+    for choice in choices:
+        pos = text.find(choice)
+        context = text[max(0, pos-20):min(len(text), pos+20)]
+
+        # Add points for keywords
+        for keyword in keywords:
+            if keyword.upper() in context:
+                choice_scores[choice] += 1
+
+        # Add points if choice is near the end (usually final answer)
+        if pos > len(text) * 0.7:  # In last 30% of text
+            choice_scores[choice] += 2
+
+        # Add points if followed by punctuation
+        if pos < len(text) - 1 and text[pos+1] in '。.!！,，':
+            choice_scores[choice] += 1
+
+    # Return highest scoring choice
+    return max(choice_scores.items(), key=lambda x: x[1])[0]
+
+
+def mcq_reward_one(content, sol, **kwargs):
+    # For multiple choice, extract and compare choices
+    sol_match = re.search(r'<answer>(.*?)</answer>', sol)
+    ground_truth = sol_match.group(1).strip() if sol_match else sol.strip()
+    has_choices = extract_choice(ground_truth)
+    correct_choice = has_choices.upper() if has_choices else sol.strip()
+
+    # Extract answer from content if it has think/answer tags
+    content_match = re.search(r'<answer>(.*?)</answer>', content, re.DOTALL)
+    student_answer = content_match.group(1).strip() if content_match else content.strip()
+    student_choice = extract_choice(student_answer)
+    print(f"【answer_parsed】: {student_choice}; 【gold_parsed】: {correct_choice}")
+    if student_choice:
+        reward = 1.0 if student_choice == correct_choice else 0.0
+    else:
+        reward = 0.0
+
+    return reward
+
+
+def mcq_reward(completions, solution, **kwargs):
+    contents = [completion[0]["content"] for completion in completions]
+    rewards = []
+    for content, sol in zip(contents, solution):
+        reward = mcq_reward_one(content, sol)
+        rewards.append(reward)
+    return rewards
+
+
 def accuracy_reward(completions, solution, **kwargs):
     """Reward function that checks if the completion is the same as the ground truth."""
+    # solution = answer
+    # print(solution)
     contents = [completion[0]["content"] for completion in completions]
     rewards = []
     for content, sol in zip(contents, solution):
@@ -48,6 +126,7 @@ def accuracy_reward(completions, solution, **kwargs):
             extraction_mode="first_match",
             extraction_config=[LatexExtractionConfig()],
         )
+        # gold_parsed = sol
         if len(gold_parsed) != 0:
             # We require the answer to be provided in correct latex (no malformed operators)
             answer_parsed = parse(
@@ -70,7 +149,9 @@ def accuracy_reward(completions, solution, **kwargs):
                 extraction_mode="first_match",
             )
             # Reward 1 if the content is the same as the ground truth, 0 otherwise
+
             try:
+                print(f"【answer_parsed】: {answer_parsed}; 【gold_parsed】: {gold_parsed}")
                 reward = float(verify(answer_parsed, gold_parsed))
             except Exception as e:
                 print(f"verify failed: {e}, answer: {answer_parsed}, gold: {gold_parsed}")
@@ -88,7 +169,8 @@ def format_reward(completions, **kwargs):
     """Reward function that checks if the reasoning process is enclosed within <think> and </think> tags, while the final answer is enclosed within <answer> and </answer> tags."""
     pattern = r"^<think>\n.*?\n</think>\n<answer>\n.*?\n</answer>$"
     completion_contents = [completion[0]["content"] for completion in completions]
-    matches = [re.match(pattern, content, re.DOTALL | re.MULTILINE) for content in completion_contents]
+    # matches = [re.match(pattern, content, re.DOTALL | re.MULTILINE) for content in completion_contents]
+    matches = [re.match(pattern, content, re.DOTALL) for content in completion_contents]
     return [1.0 if match else 0.0 for match in matches]
 
 
@@ -112,6 +194,28 @@ def tag_count_reward(completions, **kwargs) -> list[float]:
 
     contents = [completion[0]["content"] for completion in completions]
     return [count_tags(c) for c in contents]
+
+
+def think_answer_length_reward(completions, **kwargs):
+    def is_think_longer_than_answer(text):
+        # 首先验证文本是否符合整体格式
+        pattern_think = r"<think>\n(.*?)\n</think>"
+        match_think = re.search(pattern_think, text, re.DOTALL)
+
+        pattern_answer = r"<answer>\n(.*?)\n</answer>"
+        match_answer = re.search(pattern_answer, text, re.DOTALL)
+        
+        if match_think and match_answer:
+            think_text = match_think.group(1)
+            answer_text = match_answer.group(1)
+            if len(think_text.split()) > len(answer_text.split()) and len(think_text.split("\n")) > len(answer_text.split("\n")):
+                return 1.0
+            else:
+                return 0.0
+        else:
+            return 0.0
+    contents = [completion[0]["content"] for completion in completions]
+    return [is_think_longer_than_answer(c) for c in contents]
 
 
 def reasoning_steps_reward(completions, **kwargs):
@@ -564,6 +668,8 @@ def get_reward_funcs(script_args) -> list[Callable]:
         ),
         "code_format": get_code_format_reward(language=script_args.code_language),
         "tag_count": tag_count_reward,
+        "think_answer_length_reward": think_answer_length_reward,
+        "mcq_reward": mcq_reward,
     }
     reward_funcs = [REWARD_FUNCS_REGISTRY[func] for func in script_args.reward_funcs]
 

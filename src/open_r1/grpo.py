@@ -86,7 +86,7 @@ def main(script_args, training_args, model_args):
     # Format into conversation
     def make_conversation(example, prompt_column: str = script_args.dataset_prompt_column):
         prompt = []
-
+        # print(f"[example]: {example}")
         if training_args.system_prompt is not None:
             prompt.append({"role": "system", "content": training_args.system_prompt})
 
